@@ -354,12 +354,14 @@ service cloud.firestore {
     }
 
     match /gift_media_assets/{mediaId} {
-      allow read: if isAuthenticated();
+      allow get: if isValidId(mediaId);
+      allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(mediaId);
       allow update, delete: if isAdmin();
 
       match /chunks/{chunkId} {
-        allow read: if isAuthenticated();
+        allow get: if isValidId(mediaId) && isValidId(chunkId);
+        allow list: if isAuthenticated();
         allow create: if isAdmin() && isValidId(chunkId);
         allow update, delete: if isAdmin();
       }

@@ -121,13 +121,20 @@ export function router(routes) {
   return async function adminApiHandler(req, res) {
     const cors = getCorsHeaders(req);
     const method = (req.method || 'GET').toUpperCase();
+    const url = new URL(req.url || '/', 'http://localhost');
     if (method === 'OPTIONS') {
-      res.writeHead(204, { ...cors, 'Cache-Control': 'no-store' });
+      const publicCors = url.pathname.startsWith('/api/public/')
+        ? {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
+          }
+        : cors;
+      res.writeHead(204, { ...publicCors, 'Cache-Control': 'no-store' });
       res.end();
       return;
     }
 
-    const url = new URL(req.url || '/', 'http://localhost');
     let pathname = url.pathname;
     if (pathname === '/api/admin/status') pathname = '/api/admin/firebase-status';
     const matchMethod = method === 'HEAD' ? 'GET' : method;

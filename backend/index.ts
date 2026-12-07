@@ -3,6 +3,22 @@ import { cert, getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PUBLIC_FIREBASE_CONFIG = (() => {
+  try {
+    const cfgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../firebase-applet-config.json');
+    return JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+      projectId?: string;
+      apiKey?: string;
+      firestoreDatabaseId?: string;
+    };
+  } catch {
+    return {};
+  }
+})();
 
 const ADMIN_EMAILS = ['alphamateapp@gmail.com', 'faiziromeo102@gmail.com'];
 const SUBADMIN_EMAILS = ['faiziromeo102@gmail.com'];
@@ -878,6 +894,56 @@ async function resolveUserDoc(firestore: FirebaseFirestore.Firestore, identifier
   return null;
 }
 
+async function fetchGiftMediaViaRest(mediaId: string): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  filename: string;
+} | null> {
+  const projectId = PUBLIC_FIREBASE_CONFIG.projectId || 'gen-lang-client-0468444352';
+  const databaseId = PUBLIC_FIREBASE_CONFIG.firestoreDatabaseId || DATABASE_ID;
+  const apiKey = PUBLIC_FIREBASE_CONFIG.apiKey || '';
+  const baseDocUrl =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/${encodeURIComponent(databaseId)}/documents/gift_media_assets/${encodeURIComponent(mediaId)}`;
+  const keySuffix = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+
+  const metaRes = await fetch(`${baseDocUrl}${keySuffix}`);
+  if (metaRes.status === 404) return null;
+  if (!metaRes.ok) {
+    const errText = await metaRes.text().catch(() => '');
+    throw new Error(`Firestore REST metadata read failed (${metaRes.status}): ${errText.slice(0, 160)}`);
+  }
+  const metaJson = (await metaRes.json()) as { fields?: Record<string, any> };
+  const fields = metaJson.fields || {};
+  const contentType = String(fields.contentType?.stringValue || 'application/octet-stream');
+  const filename = String(fields.filename?.stringValue || 'media.bin');
+  const chunkCount = Math.max(
+    1,
+    Math.min(
+      64,
+      Number(fields.chunkCount?.integerValue ?? fields.chunkCount?.doubleValue ?? 1) || 1,
+    ),
+  );
+
+  const chunkBuffers = await Promise.all(
+    Array.from({ length: chunkCount }, async (_, i) => {
+      const cRes = await fetch(`${baseDocUrl}/chunks/${i}${keySuffix}`);
+      if (!cRes.ok) {
+        throw new Error(`Firestore REST chunk ${i} read failed (${cRes.status})`);
+      }
+      const cJson = (await cRes.json()) as { fields?: Record<string, any> };
+      const b64 = String(cJson.fields?.data?.stringValue || '');
+      return Buffer.from(b64, 'base64');
+    }),
+  );
+
+  return {
+    buffer: Buffer.concat(chunkBuffers),
+    contentType,
+    filename,
+  };
+}
+
 function streamGiftMediaHandler() {
   return async ({ req, params }: any) => {
     try {
@@ -888,21 +954,27 @@ function streamGiftMediaHandler() {
         | { buffer: Buffer; contentType: string; filename: string }
         | undefined;
       if (!cached) {
-        const { firestore } = await getAdminFirestore();
-        const metaRef = firestore.collection('gift_media_assets').doc(mediaId);
-        const metaSnap = await metaRef.get();
-        if (!metaSnap.exists) return json({ ok: false, error: 'gift_media_not_found' }, 404);
-        const meta = metaSnap.data() as Record<string, unknown>;
-        const chunksSnap = await metaRef.collection('chunks').get();
-        const ordered = chunksSnap.docs
-          .map((d) => ({ index: Number(d.data()?.index ?? d.id), data: String(d.data()?.data || '') }))
-          .sort((a, b) => a.index - b.index);
-        const buffer = Buffer.concat(ordered.map((c) => Buffer.from(c.data, 'base64')));
-        cached = {
-          buffer,
-          contentType: String(meta.contentType || 'application/octet-stream'),
-          filename: String(meta.filename || 'media.bin'),
-        };
+        let loaded: { buffer: Buffer; contentType: string; filename: string } | null = null;
+        try {
+          const { firestore } = await getAdminFirestore();
+          const metaRef = firestore.collection('gift_media_assets').doc(mediaId);
+          const metaSnap = await metaRef.get();
+          if (!metaSnap.exists) return json({ ok: false, error: 'gift_media_not_found' }, 404);
+          const meta = metaSnap.data() as Record<string, unknown>;
+          const chunksSnap = await metaRef.collection('chunks').get();
+          const ordered = chunksSnap.docs
+            .map((d) => ({ index: Number(d.data()?.index ?? d.id), data: String(d.data()?.data || '') }))
+            .sort((a, b) => a.index - b.index);
+          loaded = {
+            buffer: Buffer.concat(ordered.map((c) => Buffer.from(c.data, 'base64'))),
+            contentType: String(meta.contentType || 'application/octet-stream'),
+            filename: String(meta.filename || 'media.bin'),
+          };
+        } catch {
+          loaded = await fetchGiftMediaViaRest(mediaId);
+          if (!loaded) return json({ ok: false, error: 'gift_media_not_found' }, 404);
+        }
+        cached = loaded;
         if (cacheStore.size >= 24) {
           const firstKey = cacheStore.keys().next().value;
           if (firstKey) cacheStore.delete(firstKey);
@@ -1662,6 +1734,8 @@ export const handler = router({
           thumbnailUrl: iconUrl,
           imageUrl: iconUrl,
           animationUrl,
+          videoUrl: animationUrl,
+          mediaUrl: animationUrl || iconUrl,
           assetUrl: animationUrl || iconUrl,
           originalFileUrl: animationUrl,
           optimizedFileUrl: animationUrl,
@@ -1671,6 +1745,7 @@ export const handler = router({
           assetName: String(d.assetName || ''),
           animationMode: animMode,
           displayMode: animMode,
+          transparencyStatus: blendMode === 'screen' ? 'opaque_no_alpha' : 'transparent_alpha',
           blendMode,
           opacity,
           position: String(d.position || 'fullscreen'),
@@ -1793,6 +1868,8 @@ export const handler = router({
         }
         if (patch.animationUrl !== undefined) {
           const au = String(patch.animationUrl);
+          patch.videoUrl = au;
+          patch.mediaUrl = au || String(patch.iconUrl || '');
           patch.assetUrl = au || String(patch.iconUrl || '');
           patch.originalFileUrl = au;
           patch.optimizedFileUrl = au;
