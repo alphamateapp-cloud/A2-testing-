@@ -131,7 +131,7 @@ async function writeAuditLog(
       actorId: uid,
       adminEmail: email,
       adminUid: uid,
-      role: email === ADMIN_EMAILS[0] ? 'Super Admin' : 'Admin / Staff',
+      role: ADMIN_EMAILS.includes(email) ? 'Super Admin' : 'Admin / Staff',
       action: entry.action,
       category: entry.category,
       target: entry.target,
@@ -346,7 +346,7 @@ function emailKey(email: string) {
 
 async function getSubAdminAccess(email: string) {
   const normalized = email.trim().toLowerCase();
-  if (normalized === ADMIN_EMAILS[0]) {
+  if (ADMIN_EMAILS.includes(normalized)) {
     return {
       ok: true,
       email: normalized,
@@ -431,13 +431,13 @@ async function getSubAdminAccess(email: string) {
 }
 
 function permissionGuard(menu: string, action: 'View' | 'Manage' | 'Edit' | 'Delete' = 'View') {
-  return async ({ user }: any) => {
+  return async ({ user }: any, next?: () => Promise<unknown>) => {
     const email = String(user?.email || '').trim().toLowerCase();
     if (!email) return json({ ok: false, error: 'verified_email_required' }, 403);
     try {
       const access = await getSubAdminAccess(email);
       if (!access) return json({ ok: false, error: 'not_authorized' }, 403);
-      if (access.isOwner) return;
+      if (access.isOwner) return next ? next() : undefined;
       const p = access.permissions || [];
       const allowed =
         access.visibleMenus.includes(menu) &&
@@ -448,6 +448,7 @@ function permissionGuard(menu: string, action: 'View' | 'Manage' | 'Edit' | 'Del
           (action === 'Manage' && (p.includes(menu + ':Edit') || p.includes(menu + ':Delete'))) ||
           (action === 'View' && (p.includes(menu + ':Edit') || p.includes(menu + ':Delete'))));
       if (!allowed) return json({ ok: false, error: 'permission_denied', menu, required: action }, 403);
+      return next ? next() : undefined;
     } catch (e) {
       console.error('Sub Admin permission check failed:', e instanceof Error ? e.message : 'unknown');
       return json({ ok: false, error: 'permission_check_failed' }, 503);
@@ -3881,7 +3882,7 @@ export const handler = router({
 
   'GET /api/admin/subadmins': [
     requireAuth(),
-    requireAdminEmailAllowlist([ADMIN_EMAILS[0]]),
+    requireAdminEmailAllowlist(ADMIN_EMAILS),
     async () => {
       try {
         const { firestore } = await getAdminFirestore();
@@ -3909,13 +3910,13 @@ export const handler = router({
 
   'PUT /api/admin/subadmins': [
     requireAuth(),
-    requireAdminEmailAllowlist([ADMIN_EMAILS[0]]),
+    requireAdminEmailAllowlist(ADMIN_EMAILS),
     async ({ body, user }) => {
       try {
         const data = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
         const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
         if (!email.includes('@') || !email.includes('.')) return json({ ok: false, error: 'valid_email_required' }, 400);
-        if (email === ADMIN_EMAILS[0]) return json({ ok: false, error: 'owner_cannot_be_subadmin' }, 400);
+        if (ADMIN_EMAILS.includes(email)) return json({ ok: false, error: 'owner_cannot_be_subadmin' }, 400);
         const visibleMenus = Array.isArray(data.visibleMenus)
           ? data.visibleMenus.filter((v): v is string => typeof v === 'string' && MENU_LABELS.includes(v) && v !== 'Admin & Staff Management' && v !== 'Roles & Permissions')
           : [];

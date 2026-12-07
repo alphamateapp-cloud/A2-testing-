@@ -87,7 +87,11 @@ export function logAudit(input: Partial<AuditRecord> & Pick<AuditRecord, 'action
     timestamp: new Date().toISOString(),
     actor: input.actor || currentUser?.email || 'Admin',
     actorId: input.actorId || currentUser?.uid || '',
-    role: input.role || (currentUser?.email === 'alphamateapp@gmail.com' ? 'Super Admin' : 'Sub Admin'),
+    role:
+      input.role ||
+      (['alphamateapp@gmail.com', 'faiziromeo102@gmail.com'].includes(String(currentUser?.email || '').trim().toLowerCase())
+        ? 'Super Admin'
+        : 'Sub Admin'),
     action: input.action,
     category: input.category,
     target: input.target || 'Admin Workspace',

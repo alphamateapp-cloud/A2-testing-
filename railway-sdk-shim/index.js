@@ -179,7 +179,11 @@ export function router(routes) {
         const fn = selected.chain[index];
         if (typeof fn !== 'function') return dispatch();
         if (fn.length >= 2) return fn(ctx, dispatch);
-        return fn(ctx);
+        const out = await fn(ctx);
+        if (out === undefined && index < selected.chain.length - 1) {
+          return dispatch();
+        }
+        return out;
       };
       const result = await dispatch();
       if (result?.__rawResponse) {

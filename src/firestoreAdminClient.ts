@@ -20,6 +20,7 @@ import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebas
 import { auth, db, firebaseConfig, formatFirestoreError, isPermissionError, storage } from './adminFirebase';
 
 const OWNER_EMAIL = 'alphamateapp@gmail.com';
+const SUPER_ADMIN_EMAILS = ['alphamateapp@gmail.com', 'faiziromeo102@gmail.com'];
 const SUBADMIN_EMAILS = ['faiziromeo102@gmail.com'];
 const MENU_LABELS = [
   'Dashboard',
@@ -533,7 +534,7 @@ export async function dispatchFirestoreAdminRequest<T = any>(
   // 2. Access lookup
   if (method === 'GET' && pathname === '/api/admin/access') {
     const email = actorEmail();
-    if (email === OWNER_EMAIL) {
+    if (SUPER_ADMIN_EMAILS.includes(email)) {
       return ok({ ok: true, email, isOwner: true, role: 'Super Admin', visibleMenus: MENU_LABELS, permissions: ['*'] });
     }
     let snap = await getDoc(doc(db, 'admin_access', email)).catch(() => null);

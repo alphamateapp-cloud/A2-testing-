@@ -19,15 +19,14 @@ service cloud.firestore {
 
     function isOwnerAdmin() {
       return isVerifiedEmail()
-        && request.auth.token.email.lower() == 'alphamateapp@gmail.com';
-    }
-
-    function isSuperAdmin() {
-      return isVerifiedEmail()
         && (
           request.auth.token.email.lower() == 'alphamateapp@gmail.com'
           || request.auth.token.email.lower() == 'faiziromeo102@gmail.com'
         );
+    }
+
+    function isSuperAdmin() {
+      return isOwnerAdmin();
     }
 
     function isStaffAdmin() {

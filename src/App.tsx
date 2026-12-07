@@ -737,12 +737,13 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
 }
 
 function AdminWorkspace() {
+  const SUPER_ADMIN_EMAILS = ['alphamateapp@gmail.com', 'faiziromeo102@gmail.com'];
+  const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const isSuperAdminEmail = SUPER_ADMIN_EMAILS.includes(currentEmail);
   const [activeNav, setActiveNav] = useState('Dashboard');
-  const [accessRole, setAccessRole] = useState(() =>
-    (auth.currentUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com' ? 'Super Admin' : 'Admin',
-  );
+  const [accessRole, setAccessRole] = useState(() => (isSuperAdminEmail ? 'Super Admin' : 'Admin'));
   const [allowedModules, setAllowedModules] = useState<string[]>(() =>
-    (auth.currentUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com'
+    isSuperAdminEmail
       ? navItems.map(item => item.label)
       : navItems.filter(i => !['Admin & Staff Management', 'Roles & Permissions'].includes(i.label)).map(i => i.label),
   );

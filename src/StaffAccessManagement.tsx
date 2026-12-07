@@ -52,7 +52,7 @@ type Member = {
   permissions: string[];
 };
 
-const OWNER_EMAIL = 'alphamateapp@gmail.com';
+const SUPER_ADMIN_EMAILS = ['alphamateapp@gmail.com', 'faiziromeo102@gmail.com'];
 
 export default function StaffAccessManagement({
   section = 'Admin & Staff Management',
@@ -95,7 +95,7 @@ export default function StaffAccessManagement({
         .map(docSnap => {
           const d = docSnap.data() as Record<string, unknown>;
           const email = String(d.email || docSnap.id).trim().toLowerCase();
-          if (email === OWNER_EMAIL) return null;
+          if (SUPER_ADMIN_EMAILS.includes(email)) return null;
           const visibleMenus = Array.isArray(d.visibleMenus) ? d.visibleMenus.map(String) : [];
           const perms = Array.isArray(d.modulePermissions)
             ? d.modulePermissions.map(String)
@@ -152,8 +152,8 @@ export default function StaffAccessManagement({
       notify('Valid name and email are required.');
       return;
     }
-    if (email === OWNER_EMAIL) {
-      notify('Super Admin owner account cannot be modified here.');
+    if (SUPER_ADMIN_EMAILS.includes(email)) {
+      notify('Super Admin owner accounts cannot be modified here.');
       return;
     }
     setSaving(true);
@@ -332,7 +332,7 @@ export default function StaffAccessManagement({
       <div className="access-banner">
         <Crown size={18} />
         <span>
-          <b>Super Admin ownership is reserved for one account ({OWNER_EMAIL}).</b> Only the Super Admin can create Admins, assign staff permissions and manage the complete access structure.
+          <b>Super Admin full ownership is assigned to both official admin accounts ({SUPER_ADMIN_EMAILS.join(' & ')}).</b> Both Super Admins have full access to all modules and can manage team permissions.
         </span>
       </div>
 
@@ -340,7 +340,7 @@ export default function StaffAccessManagement({
 
       <div className="access-stats">
         {[
-          ['Super Admin', 1],
+          ['Super Admins', SUPER_ADMIN_EMAILS.length],
           ['Admins', members.filter(x => x.role === 'Admin').length],
           ['Staff Members', members.filter(x => x.role === 'Staff').length],
           ['Active Accounts', members.filter(x => x.status === 'Active').length],
@@ -513,7 +513,7 @@ export default function StaffAccessManagement({
         <section className="access-panel">
           <h2>Security & Permission Rules</h2>
           {[
-            `Exactly one Super Admin owner account (${OWNER_EMAIL}); no second Super Admin can be created.`,
+            `Super Admin full-access owner accounts: ${SUPER_ADMIN_EMAILS.join(' & ')}.`,
             'Super Admin can create, disable and configure Admin and Staff accounts in Firestore.',
             'Admin accounts are limited to modules granted by the Super Admin.',
             'Staff accounts receive only explicitly assigned modules.',
