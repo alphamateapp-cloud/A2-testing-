@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
 import { api } from './adminApi';
 import { auth } from './adminFirebase';
 import { signOut } from 'firebase/auth';
@@ -827,9 +827,31 @@ function AdminWorkspace() {
         coinsPurchased: Number(d.coinsPurchased || 0),
         agenciesCount: Number(d.agenciesCount || 0),
         pendingAgencyRequests: Number(d.pendingAgencyRequests || 0),
-        topAgencies: Array.isArray(d.topAgencies) ? d.topAgencies : [],
-        recentEvents: Array.isArray(d.recentEvents) ? d.recentEvents : [],
-        growthSeries: Array.isArray(d.growthSeries) ? d.growthSeries : [],
+        topAgencies: Array.isArray(d.topAgencies)
+          ? d.topAgencies.map((a: any, idx: number) => ({
+              id: String(a?.id || `agency-${idx}`),
+              name: String(a?.name || 'Agency'),
+              owner: String(a?.owner || a?.ownerUsername || a?.ownerName || '—'),
+              hosts: Number(a?.hosts ?? a?.hostCount ?? 0) || 0,
+              coins: Number(a?.coins ?? a?.coinBalance ?? a?.agencyBalance ?? 0) || 0,
+              type: String(a?.type || 'Agency'),
+            }))
+          : [],
+        recentEvents: Array.isArray(d.recentEvents)
+          ? d.recentEvents.map((ev: any, idx: number) => ({
+              id: String(ev?.id || `event-${idx}`),
+              kind: String(ev?.kind || 'audit'),
+              title: String(ev?.title || 'Activity'),
+              detail: String(ev?.detail || ''),
+              timestamp: String(ev?.timestamp || ev?.time || ''),
+            }))
+          : [],
+        growthSeries: Array.isArray(d.growthSeries)
+          ? d.growthSeries.map((p: any, idx: number) => ({
+              date: String(p?.date || p?.label || `Day ${idx + 1}`),
+              count: Number(p?.count || 0) || 0,
+            }))
+          : [],
       });
     } catch (err: any) {
       setDashError(err?.message || 'Unable to load dashboard metrics from Firestore.');
@@ -1218,8 +1240,8 @@ function AdminWorkspace() {
                           ))}
                           {areaPath && <path d={areaPath} fill="url(#areaFill)" />}
                           {linePath && <path d={linePath} fill="none" stroke="url(#lineFill)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />}
-                          {points.map(p => (
-                            <circle key={p.date} cx={p.x} cy={p.y} r="5" fill="#f0c8ff" stroke="#9b5cff" strokeWidth="3" />
+                          {points.map((p, idx) => (
+                            <circle key={`${p.date}-${idx}`} cx={p.x} cy={p.y} r="5" fill="#f0c8ff" stroke="#9b5cff" strokeWidth="3" />
                           ))}
                         </svg>
                       ) : (
@@ -1228,9 +1250,11 @@ function AdminWorkspace() {
                         </div>
                       )}
                       <div className="x-labels">
-                        {points.map(p => (
-                          <span key={p.date}>{p.date.slice(5)}</span>
-                        ))}
+                        {points.map((p, idx) => {
+                          const rawDate = String(p.date || '');
+                          const shortLabel = rawDate.length >= 10 && rawDate.includes('-') ? rawDate.slice(5) : rawDate || `#${idx + 1}`;
+                          return <span key={`${rawDate}-${idx}`}>{shortLabel}</span>;
+                        })}
                       </div>
                     </div>
                   );
@@ -1395,12 +1419,12 @@ function AdminWorkspace() {
                         <div className="agency-info">
                           <strong>{agency.name}</strong>
                           <span>
-                            {agency.hosts.toLocaleString('en-US')} Hosts · {agency.owner}
+                            {(Number(agency.hosts) || 0).toLocaleString('en-US')} Hosts · {agency.owner || '—'}
                           </span>
                         </div>
                         <div className="agency-coins">
                           <Coins size={15} />
-                          {agency.coins.toLocaleString('en-US')}
+                          {(Number(agency.coins) || 0).toLocaleString('en-US')}
                         </div>
                       </div>
                     ))
@@ -1454,10 +1478,52 @@ function AdminWorkspace() {
   );
 }
 
+class AdminErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error.' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Alpha Mate Admin UI error:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="auth-screen">
+          <div className="auth-card">
+            <div className="auth-mark">
+              <img src={BRAND_ICON} alt="Alpha Mate" />
+            </div>
+            <span className="auth-eyebrow">WORKSPACE RECOVERY</span>
+            <h1>Something went wrong</h1>
+            <p className="auth-copy">{this.state.message}</p>
+            <button
+              className="auth-submit"
+              type="button"
+              onClick={() => window.location.reload()}
+            >
+              Reload Admin Panel
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <AuthGate>
-      <AdminWorkspace />
-    </AuthGate>
+    <AdminErrorBoundary>
+      <AuthGate>
+        <AdminWorkspace />
+      </AuthGate>
+    </AdminErrorBoundary>
   );
 }

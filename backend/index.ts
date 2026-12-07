@@ -1042,8 +1042,17 @@ export const handler = router({
         const access = await getSubAdminAccess(email);
         if (!access) return json({ ok: false, error: 'not_authorized' }, 403);
         const { firestore, projectId } = await getAdminFirestore();
-        const range = String(query?.range || 'Last 7 Days');
-        const days = range === 'Today' ? 1 : range === 'Last 30 Days' ? 30 : range === 'This Month' ? new Date().getDate() : 7;
+        const range = String(query?.range || '7d').trim().toLowerCase();
+        const days =
+          range === '1d' || range === 'today'
+            ? 1
+            : range === '30d' || range === 'last 30 days'
+              ? 30
+              : range === 'this month'
+                ? new Date().getDate()
+                : range === '90d'
+                  ? 90
+                  : 7;
         const now = Date.now();
         const cutoffMs = now - days * 86400000;
 
@@ -1065,42 +1074,36 @@ export const handler = router({
         let hostUsers = 0;
         let agencyUsers = 0;
 
-        const bucketCount = Math.min(Math.max(days, 1), 14);
-        const growthBuckets: Array<{ label: string; count: number; start: number; end: number }> = [];
-        const spanMs = Math.max(86400000, days * 86400000);
-        const stepMs = spanMs / bucketCount;
-        for (let i = 0; i < bucketCount; i++) {
-          const start = now - spanMs + i * stepMs;
-          const end = start + stepMs;
-          const dObj = new Date(end);
-          growthBuckets.push({
-            label: `${dObj.getMonth() + 1}/${dObj.getDate()}`,
-            count: 0,
-            start,
-            end,
-          });
-        }
+        const growthByDate = new Map<string, number>();
+        const hostCountByAgency = new Map<string, number>();
+        const userRows: Array<{ id: string; data: Record<string, unknown>; createdMs: number }> = [];
 
         for (const docSnap of usersSnap.docs) {
           const d = docSnap.data() as Record<string, unknown>;
           totalCoins += Math.max(0, Number(d.coins ?? d.coinBalance ?? d.diamonds ?? 0) || 0);
           if (Number(d.vipLevel ?? d.vip ?? 0) > 0) vipUsers++;
-          if (d.agencyId || d.hostAgencyId || d.isHost === true || String(d.role || '').toLowerCase() === 'host') {
+          const agId = pickStr(d, ['agencyId', 'agencyUid', 'agency_id', 'hostAgencyId']);
+          if (agId) {
+            hostCountByAgency.set(agId, (hostCountByAgency.get(agId) || 0) + 1);
+          }
+          if (agId || d.isHost === true || String(d.role || '').toLowerCase() === 'host') {
             hostUsers++;
           }
           if (d.isAgencyOwner === true || String(d.role || '').toLowerCase().includes('agency')) {
             agencyUsers++;
           }
           const created = stampMs(d.createdAt ?? d.createdAtMs ?? d.joinedAt);
+          userRows.push({ id: docSnap.id, data: d, createdMs: created });
           if (created > 0) {
-            for (const b of growthBuckets) {
-              if (created >= b.start && created <= b.end) {
-                b.count += 1;
-                break;
-              }
-            }
+            const dayKey = new Date(created).toISOString().slice(0, 10);
+            growthByDate.set(dayKey, (growthByDate.get(dayKey) || 0) + 1);
           }
         }
+
+        const growthSeries = Array.from(growthByDate.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .slice(-days)
+          .map(([date, count]) => ({ date, label: date.slice(5), count }));
 
         const regularUsers = Math.max(0, totalUsers - vipUsers - hostUsers - agencyUsers);
 
@@ -1138,20 +1141,25 @@ export const handler = router({
 
         const agenciesList = (agenciesSnap?.docs || []).map((docSnap) => {
           const d = docSnap.data() as Record<string, unknown>;
+          const coins = Math.max(0, Math.floor(Number(d.totalCoinsIssued ?? d.agencyBalance ?? d.coinBalance ?? d.coins ?? 0) || 0));
+          const hosts = Number(d.hostCount || 0) || hostCountByAgency.get(docSnap.id) || 0;
           return {
             id: docSnap.id,
             name: String(d.name || 'Agency'),
+            owner: String(d.ownerUsername || d.ownerName || d.ownerUid || '—'),
+            hosts,
+            coins,
+            coinBalance: coins,
             type: String(d.type || 'Agency'),
             status: String(d.status || 'Active'),
-            coinBalance: Math.max(0, Number(d.agencyBalance ?? d.coinBalance ?? d.coins ?? 0) || 0),
           };
         });
         const topAgencies = [...agenciesList]
-          .sort((a, b) => b.coinBalance - a.coinBalance)
+          .sort((a, b) => b.coins - a.coins)
           .slice(0, 6);
 
         const pendingAgencyRequests = (reqSnap?.docs || []).filter(
-          (docSnap) => String(docSnap.data()?.status || 'Pending') === 'Pending',
+          (docSnap) => !['Approved', 'Rejected'].includes(String(docSnap.data()?.status || 'Pending')),
         ).length;
 
         let giftsSent = 0;
@@ -1174,21 +1182,61 @@ export const handler = router({
           }
         }
 
-        const recentEvents = (auditSnap?.docs || [])
-          .map((docSnap) => {
-            const d = docSnap.data() as Record<string, unknown>;
-            const ms = stampMs(d.createdAt ?? d.timestamp);
-            return {
-              id: docSnap.id,
-              title: String(d.action || d.type || 'Admin Action'),
-              detail: String(d.description || d.target || 'Recorded in Firestore'),
-              actor: String(d.actor || d.createdBy || d.adminEmail || 'Admin'),
-              time: ms ? new Date(ms).toLocaleString() : 'Recent',
-              _ms: ms,
-            };
-          })
+        const rawEvents: Array<{
+          id: string;
+          kind: string;
+          title: string;
+          detail: string;
+          timestamp: string;
+          actor: string;
+          time: string;
+          _ms: number;
+        }> = [];
+
+        for (const docSnap of auditSnap?.docs || []) {
+          const d = docSnap.data() as Record<string, unknown>;
+          const ms = stampMs(d.createdAt ?? d.timestamp);
+          rawEvents.push({
+            id: `audit-${docSnap.id}`,
+            kind: 'audit',
+            title: String(d.action || d.type || 'Admin Action'),
+            detail: String(d.description || d.target || 'Recorded in Firestore'),
+            timestamp: asIso(d.createdAt ?? d.timestamp),
+            actor: String(d.actor || d.createdBy || d.adminEmail || 'Admin'),
+            time: ms ? new Date(ms).toLocaleString() : 'Recent',
+            _ms: ms,
+          });
+        }
+        for (const docSnap of (coinTxSnap?.docs || []).slice(0, 15)) {
+          const d = docSnap.data() as Record<string, unknown>;
+          const ms = stampMs(d.createdAt ?? d.timestamp);
+          rawEvents.push({
+            id: `coin-${docSnap.id}`,
+            kind: 'coin',
+            title: String(d.type || 'Coin transaction'),
+            detail: `${Number(d.amount || 0).toLocaleString('en-US')} coins · ${String(d.agencyName || d.userId || d.reason || '')}`,
+            timestamp: asIso(d.createdAt ?? d.timestamp),
+            actor: String(d.createdBy || d.adminEmail || 'System'),
+            time: ms ? new Date(ms).toLocaleString() : 'Recent',
+            _ms: ms,
+          });
+        }
+        for (const u of [...userRows].sort((a, b) => b.createdMs - a.createdMs).slice(0, 8)) {
+          rawEvents.push({
+            id: `user-${u.id}`,
+            kind: 'user',
+            title: 'User registered',
+            detail: pickStr(u.data, ['displayName', 'name', 'username', 'email'], u.id),
+            timestamp: asIso(u.data.createdAt ?? u.data.createdAtMs),
+            actor: 'App',
+            time: u.createdMs ? new Date(u.createdMs).toLocaleString() : 'Recent',
+            _ms: u.createdMs,
+          });
+        }
+
+        const recentEvents = rawEvents
           .sort((a, b) => b._ms - a._ms)
-          .slice(0, 8)
+          .slice(0, 10)
           .map(({ _ms, ...rest }) => rest);
 
         return json({
@@ -1210,7 +1258,7 @@ export const handler = router({
           pendingAgencyRequests,
           topAgencies,
           recentEvents,
-          growthSeries: growthBuckets.map((b) => ({ label: b.label, count: b.count })),
+          growthSeries,
           projectId,
         });
       } catch (e) {
@@ -1955,6 +2003,7 @@ export const handler = router({
               id: d.id,
               message: String(x.message || x.reason || ''),
               status: String(x.status || 'Issued'),
+              source: String(x.source || 'Admin Panel'),
               createdBy: String(x.createdBy || x.issuedBy || 'Admin'),
               createdAt: asIso(x.createdAt),
               _ms: stampMs(x.createdAt),
@@ -1962,31 +2011,35 @@ export const handler = router({
           })
           .sort((a, b) => b._ms - a._ms)
           .map(({ _ms, ...rest }) => rest);
-        const sessions = (sessionSnap?.docs || []).map((d) => {
+        const deviceSessions = (sessionSnap?.docs || []).map((d) => {
           const x = d.data() as Record<string, unknown>;
           return {
             id: d.id,
-            device: pickStr(x, ['deviceModel', 'model', 'deviceName'], 'Mobile Device'),
-            ip: pickStr(x, ['ipAddress', 'lastIp', 'ip'], 'Not recorded'),
+            deviceId: pickStr(x, ['deviceId', 'androidId', 'hardwareId'], d.id),
+            deviceModel: pickStr(x, ['deviceModel', 'model', 'deviceName'], 'Mobile Device'),
+            ipAddress: pickStr(x, ['ipAddress', 'lastIp', 'ip'], 'Not recorded'),
             location: formatLocation(x.location || x.deviceLocation) || 'Not recorded',
-            lastSeen: asIso(x.lastSeenAt || x.updatedAt || x.createdAt),
+            isLocked: Boolean(x.isLocked ?? x.deviceLocked ?? false),
+            lastSeenAt: asIso(x.lastSeenAt || x.updatedAt || x.createdAt),
           };
         });
         const audit = (auditSnap?.docs || [])
           .map((d) => {
             const x = d.data() as Record<string, unknown>;
+            const actor = String(x.actor || x.createdBy || x.adminEmail || 'Admin');
             return {
               id: d.id,
               action: String(x.action || 'Admin Action'),
               description: String(x.description || ''),
-              actor: String(x.actor || x.createdBy || 'Admin'),
+              actor,
+              createdBy: actor,
               createdAt: asIso(x.createdAt),
               _ms: stampMs(x.createdAt),
             };
           })
           .sort((a, b) => b._ms - a._ms)
           .map(({ _ms, ...rest }) => rest);
-        return json({ ok: true, userId, transactions, warnings, sessions, audit });
+        return json({ ok: true, userId, transactions, warnings, deviceSessions, sessions: deviceSessions, audit });
       } catch (error) {
         const d = safeErrorDetails(error);
         return json({ ok: false, error: 'user_history_failed', ...d }, 503);
@@ -2272,10 +2325,12 @@ export const handler = router({
         const comments = snap.docs
           .map((d) => {
             const x = d.data() as Record<string, unknown>;
+            const authorName = pickStr(x, ['displayName', 'userName', 'username', 'authorName', 'name'], 'User');
             return {
               id: d.id,
               userId: pickStr(x, ['userId', 'uid', 'authorId']),
-              author: pickStr(x, ['displayName', 'userName', 'username', 'authorName', 'name'], 'User'),
+              userName: authorName,
+              author: authorName,
               text: pickStr(x, ['text', 'comment', 'body', 'message', 'content']),
               createdAt: asIso(x.createdAt ?? x.timestamp),
               _ms: stampMs(x.createdAt ?? x.timestamp),
